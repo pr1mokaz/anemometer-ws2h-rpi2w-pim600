@@ -3,8 +3,8 @@
 A wind sensor prototype for a Raspberry Pi Zero 2 W, an Inspeed WS2H
 anemometer, and a [Pimoroni Inky Impression 4" (PIM600)](https://shop.pimoroni.com/products/inky-impression-4)
 e-ink display. It samples wind speed, shows a dashboard, and saves readings for
-later analysis. A separate PC, such as a NUC, can retrieve the log files; this
-project does not yet automate that transfer.
+later analysis. A separate Linux or Windows PC can retrieve readings over SSH
+and show them in a desktop dashboard.
 
 ## Hardware and setup
 
@@ -114,6 +114,125 @@ used to rebuild the records. The dashboard will update on its next refresh.
 Back up the records file first if its all-time maximum should be preserved.
 If the records file is corrupt or cannot be written, acquisition stops with an
 error instead of silently resetting records.
+
+## Desktop dashboard
+
+`wind_desktop.py` runs on a Linux or Windows computer and retrieves the Pi's
+readings over SSH. Run it on the computer where you want the window to appear,
+not in the Pi's SSH terminal. The project files must be present on that
+computer.
+
+### Linux: setup and launch
+
+Open a terminal on the desktop computer and change to its project directory.
+For example, on the development computer:
+
+```bash
+cd /media/jeff/NVME1TB/Code/anemometer-ws2h-rpi2w-pim600
+```
+
+On another computer, use the path where you placed the project instead.
+The first time, create the environment and install the dependencies:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-desktop.txt
+```
+
+Then, whenever you want to open the dashboard, change to the project directory
+and run:
+
+```bash
+.venv/bin/python wind_desktop.py
+```
+
+There is no need to activate the environment or reinstall dependencies each
+time. Close the window to exit; after updating the program, close and reopen
+the dashboard to use the new version.
+
+### Windows: setup and launch
+
+In Command Prompt, change to the folder containing the project files. Replace
+the example path with the actual location:
+
+```bat
+cd /d C:\path\to\anemometer-ws2h-rpi2w-pim600
+```
+
+The first time, create the environment and install the dependencies:
+
+```bat
+py -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements-desktop.txt
+```
+
+Thereafter, from the project directory, open the dashboard with:
+
+```bat
+.venv\Scripts\python.exe wind_desktop.py
+```
+
+### Connecting and using the dashboard
+
+The default connection is `jeff@192.168.11.145`, with project directory
+`~/anemometer-ws2h-rpi2w-pim600`. Edit the fields if they change. The Pi must
+be running SSH, and its sensor program must have created `wind_live.json`,
+`wind_records.json`, and the `wind_logs` directory.
+
+The default authentication uses an SSH key or agent. Alternatively select
+**Password** and click **Refresh** to enter it in a masked prompt. The password
+is kept only in memory for automatic refreshes, not saved. Unknown or changed
+SSH host keys are rejected: verify the Pi's host-key fingerprint through a
+trusted channel, then connect once using your SSH client and accept the
+verified key. The dashboard reads the standard `~/.ssh/known_hosts` file.
+
+The dashboard fetches on startup and every 15 minutes; **Refresh** fetches
+immediately. A failed refresh leaves the previous values visible but marked
+stale. The sample timestamp is shown separately from the last successful
+fetch; an old or future-dated sample is flagged even if the SSH fetch
+succeeded. If the Pi's clock is wrong, correct it before relying on the graph.
+
+JSONL logs are incrementally cached under Qt's application data directory
+(`~/.local/share/WindMonitor` by default on Linux, and
+`%LOCALAPPDATA%\WindMonitor` on Windows). Cached logs remain when their
+counterparts are deleted on the Pi. The cache is associated with the Pi's
+verified SSH key, username, and project directory, so an address change does
+not normally create a separate history. A changed or truncated remote log
+stops that refresh with an error rather than overwriting the cache. Back up
+the cache if its historical readings matter; deleting it removes local
+history that is no longer available on the Pi.
+
+The graph buttons show an hour, day, Sunday-start week, month, current year to
+date, calendar year, and all cached history. **Previous** and **Next** navigate
+hours, days, weeks, months, or years; YTD is always January 1 through today and
+has no navigation. Year covers January through December, with future dates blank.
+Switching graph periods retains the selected date and hour. Times use fixed PST
+(UTC-08:00), matching the sensor. The current-period and all-time cards use the
+Pi's records file, so a reset is not undone by older cached readings. Past
+daily, weekly, and monthly cards are calculated from available cached logs.
+The hourly graph spans the selected clock hour and plots every recorded sample
+without time-bucket averaging. Each sample is itself an average over the sensor's
+approximately five-second measurement window. Longer graph ranges are averaged
+into time buckets for readability; the displayed peak is calculated from the
+individual readings.
+The daily graph spans midnight to midnight, with ticks at 00:00, 6:00, 12:00,
+18:00, and 24:00. The weekly graph spans Sunday through Saturday and labels
+each day, leaving future days blank. Colored markers identify the dashboard's daily (blue), weekly
+(green), monthly (orange), and all-time (red) records at their actual sample
+times and speeds. The hourly view shows the daily marker if it falls in that
+hour. The daily, weekly, and monthly views add their respective
+records; year-to-date and year show daily, weekly, and monthly records;
+all-time shows all four. A marker is shown only when its timestamp is within
+the graph's range. Overlapping records are drawn as concentric dots.
+Pi records retain times to the minute; the desktop matches these to cached
+samples for exact times when possible, and otherwise uses minute precision.
+
+To see the simulated preview without connecting to a Pi, use the same launch
+command with `--demo`. For example, on Linux:
+
+```bash
+.venv/bin/python wind_desktop.py --demo
+```
 
 ## Network display utility
 
