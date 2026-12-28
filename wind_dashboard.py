@@ -2,7 +2,7 @@
 """Wind speed dashboard for Inky Impression 4" display."""
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from PIL import Image, ImageFont, ImageDraw
 from inky import Inky7Colour
 import gpiodevice
@@ -29,7 +29,7 @@ parser.add_argument("--colour", "-c", type=str, default="blue", choices=["black"
 args = parser.parse_args()
 
 # Initialize display
-inky_display = Inky7Colour(h_flip=True, v_flip=True)
+inky_display = Inky7Colour(resolution=(640, 400), h_flip=True, v_flip=True)
 print(f"Display native: {inky_display.resolution}")
 
 # Get wind data
@@ -168,7 +168,7 @@ draw_box(10 + box_width + gap, grid_start_y + box_height + gap, box_width, box_h
 # Footer - WHITE background with BLUE text
 footer_start_y = grid_start_y + grid_height + 5
 draw.rectangle((0, footer_start_y, w, footer_start_y + footer_height), fill=inky_display.WHITE, width=0)
-now = datetime.now()
+now = datetime.now(timezone(timedelta(hours=-8), "PST"))
 footer_text = now.strftime("%Y-%m-%d  %H:%M")
 footer_bbox = draw.textbbox((0, 0), footer_text, font=footer_font)
 footer_x = (w - (footer_bbox[2] - footer_bbox[0])) // 2

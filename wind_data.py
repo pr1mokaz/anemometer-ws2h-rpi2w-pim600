@@ -1,3 +1,4 @@
+
 """Live wind data adapter for the existing Inky dashboard."""
 from dataclasses import dataclass
 from pathlib import Path
