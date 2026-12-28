@@ -1,37 +1,35 @@
-"""Wind data model for dashboard."""
-
+"""Live wind data adapter for the existing Inky dashboard."""
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Optional
-
+from pathlib import Path
+import json
 
 @dataclass
 class WindData:
-    """Container for wind speed data."""
-    current_speed: float  # mph
-    max_1d: float  # mph
-    max_1d_time: str  # HH:MM format
-    max_1w: float  # mph
-    max_1w_datetime: str  # MM/DD YYYY HH:MM format
-    max_1m: float  # mph
-    max_1m_datetime: str  # MM/DD YYYY HH:MM format
-    max_alltime: float  # mph
-    max_alltime_datetime: str  # MM/DD/YYYY HH:MM format
-
+    current_speed: float
+    max_1d: float
+    max_1d_time: str
+    max_1w: float
+    max_1w_datetime: str
+    max_1m: float
+    max_1m_datetime: str
+    max_alltime: float
+    max_alltime_datetime: str
 
 def get_wind_data() -> WindData:
-    """Get wind data (currently returns dummy data).
-    
-    This can be replaced with live data from a sensor later.
-    """
+    path = Path(__file__).resolve().parent / 'wind_live.json'
+    payload = json.loads(path.read_text())
+    def speed(key):
+        return float(payload[key]['mph'])
+    def when(key):
+        return payload[key]['when']
     return WindData(
-        current_speed=5.0,
-        max_1d=9.0,
-        max_1d_time="06:32",
-        max_1w=15.0,
-        max_1w_datetime="12/22 14:15",
-        max_1m=25.0,
-        max_1m_datetime="12/15 11:45",
-        max_alltime=32.0,
-        max_alltime_datetime="12/01/2026 19:37"
+        current_speed=float(payload['current_speed']),
+        max_1d=speed('max_1d'),
+        max_1d_time=when('max_1d')[-5:],
+        max_1w=speed('max_1w'),
+        max_1w_datetime=when('max_1w')[0:5] + ' ' + when('max_1w')[-5:],
+        max_1m=speed('max_1m'),
+        max_1m_datetime=when('max_1m')[0:5] + ' ' + when('max_1m')[-5:],
+        max_alltime=speed('max_alltime'),
+        max_alltime_datetime=when('max_alltime'),
     )
