@@ -90,23 +90,24 @@ def read_remote_json(sftp, path):
 
 
 def sync_log(sftp, remote_path, remote_size, local_path):
-    """Append complete validated lines, without discarding existing history."""
+    """Sync complete validated lines, replacing the cache if the log changed."""
     local_size = local_path.stat().st_size if local_path.exists() else 0
-    if remote_size < local_size:
-        raise ValueError(f'Remote log shrank; cached history was preserved: {remote_path}')
+    replacing = remote_size < local_size
 
     temp_path = local_path.with_suffix('.part')
     try:
         with sftp.open(remote_path, 'rb') as remote:
-            if local_size:
+            if local_size and not replacing:
                 tail_size = min(local_size, 4096)
                 with local_path.open('rb') as cached:
                     cached.seek(local_size - tail_size)
                     tail = cached.read(tail_size)
                 remote.seek(local_size - tail_size)
                 if remote.read(tail_size) != tail:
-                    raise ValueError(f'Remote log changed; cached history was preserved: {remote_path}')
-            if remote_size == local_size:
+                    replacing = True
+            if replacing:
+                local_size = 0
+            elif remote_size == local_size:
                 return
 
             remote.seek(local_size)
@@ -134,7 +135,7 @@ def sync_log(sftp, remote_path, remote_size, local_path):
                         added = True
                     if len(pending) > 1024 * 1024:
                         raise ValueError(f'Incomplete remote log line is too large: {remote_path}')
-            if added:
+            if added or replacing:
                 os.replace(temp_path, local_path)
     finally:
         if temp_path.exists():

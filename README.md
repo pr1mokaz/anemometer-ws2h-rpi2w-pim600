@@ -197,10 +197,12 @@ JSONL logs are incrementally cached under Qt's application data directory
 `%LOCALAPPDATA%\WindMonitor` on Windows). Cached logs remain when their
 counterparts are deleted on the Pi. The cache is associated with the Pi's
 verified SSH key, username, and project directory, so an address change does
-not normally create a separate history. A changed or truncated remote log
-stops that refresh with an error rather than overwriting the cache. Back up
-the cache if its historical readings matter; deleting it removes local
-history that is no longer available on the Pi.
+not normally create a separate history. If a remote log changes or shrinks,
+the dashboard replaces that day's cached log with the current remote copy.
+Readings present only in that cached log are lost. If the replacement cannot
+be downloaded or validated, the existing cache is retained. Back up the cache
+if its historical readings matter; deleting it removes local history that is
+no longer available on the Pi.
 
 The graph buttons show an hour, day, Sunday-start week, month, current year to
 date, calendar year, and all cached history. **Previous** and **Next** navigate

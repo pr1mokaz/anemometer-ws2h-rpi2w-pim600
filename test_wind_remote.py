@@ -1,3 +1,4 @@
+import io
 import json
 import tempfile
 import unittest
@@ -59,14 +60,18 @@ class RemoteCacheTests(unittest.TestCase):
         self.assertEqual([reading.mph for reading in sync_logs(self.sftp, '/pi', self.cache)],
                          [2, 3])
 
-    def test_changed_remote_log_does_not_destroy_cached_history(self):
+    def test_changed_remote_log_replaces_only_affected_cache(self):
         original = log_line('2026-12-27T12:00:00-08:00', 2)
         self.file.write_bytes(original)
         sync_logs(self.sftp, '/pi', self.cache)
-        self.file.write_bytes(log_line('2026-12-27T12:00:00-08:00', 9))
-        with self.assertRaisesRegex(ValueError, 'cached history was preserved'):
-            sync_logs(self.sftp, '/pi', self.cache)
-        self.assertEqual((self.cache / self.file.name).read_bytes(), original)
+        other = self.cache / 'wind_2026-12-26.jsonl'
+        other.write_bytes(log_line('2026-12-26T12:00:00-08:00', 1))
+        replacement = log_line('2026-12-27T12:00:00-08:00', 9)
+        self.file.write_bytes(replacement)
+        readings = sync_logs(self.sftp, '/pi', self.cache)
+        self.assertEqual([reading.mph for reading in readings], [1, 9])
+        self.assertEqual((self.cache / self.file.name).read_bytes(), replacement)
+        self.assertTrue(other.exists())
 
     def test_invalid_new_line_does_not_change_cache(self):
         original = log_line('2026-12-27T12:00:00-08:00', 2)
@@ -78,13 +83,39 @@ class RemoteCacheTests(unittest.TestCase):
             sync_logs(self.sftp, '/pi', self.cache)
         self.assertEqual((self.cache / self.file.name).read_bytes(), original)
 
-    def test_truncated_remote_log_does_not_destroy_cached_history(self):
+    def test_truncated_remote_log_is_resynced_including_when_empty(self):
+        first = log_line('2026-12-27T12:00:00-08:00', 2)
+        second = log_line('2026-12-27T12:00:05-08:00', 3)
+        self.file.write_bytes(first + second)
+        sync_logs(self.sftp, '/pi', self.cache)
+        self.file.write_bytes(second)
+        self.assertEqual([reading.mph for reading in sync_logs(self.sftp, '/pi', self.cache)], [3])
+        self.assertEqual((self.cache / self.file.name).read_bytes(), second)
+
+        self.file.write_bytes(b'')
+        self.assertEqual(sync_logs(self.sftp, '/pi', self.cache), [])
+        self.assertEqual((self.cache / self.file.name).read_bytes(), b'')
+
+        self.file.write_bytes(first)
+        self.assertEqual([reading.mph for reading in sync_logs(self.sftp, '/pi', self.cache)], [2])
+
+    def test_invalid_replacement_does_not_change_cache(self):
         original = log_line('2026-12-27T12:00:00-08:00', 2)
         self.file.write_bytes(original)
         sync_logs(self.sftp, '/pi', self.cache)
-        self.file.write_bytes(b'')
-        with self.assertRaisesRegex(ValueError, 'shrank'):
+        self.file.write_bytes(b'not json\n')
+        with self.assertRaisesRegex(ValueError, 'Invalid record in remote log'):
             sync_logs(self.sftp, '/pi', self.cache)
+        self.assertEqual((self.cache / self.file.name).read_bytes(), original)
+
+    def test_interrupted_replacement_does_not_change_cache(self):
+        original = log_line('2026-12-27T12:00:00-08:00', 2)
+        self.file.write_bytes(original)
+        sync_logs(self.sftp, '/pi', self.cache)
+        self.file.write_bytes(b'partial')
+        with patch.object(self.sftp, 'open', return_value=io.BytesIO(b'')):
+            with self.assertRaisesRegex(OSError, 'changed during download'):
+                sync_logs(self.sftp, '/pi', self.cache)
         self.assertEqual((self.cache / self.file.name).read_bytes(), original)
 
     def test_record_timestamp_matches_exact_logged_sample(self):

@@ -348,7 +348,7 @@ class WindWindow(QMainWindow):
         connection_panel.setObjectName('panel')
         connection_layout = QVBoxLayout(connection_panel)
         connection_row = QHBoxLayout()
-        self.host = QLineEdit('192.168.11.145')
+        self.host = QLineEdit('192.168.3.50')
         self.username = QLineEdit('jeff')
         self.remote_directory = QLineEdit('~/anemometer-ws2h-rpi2w-pim600')
         self.auth = QComboBox()
