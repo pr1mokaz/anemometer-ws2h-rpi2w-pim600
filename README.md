@@ -139,13 +139,14 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-desktop.txt
 ```
 
-Then, whenever you want to open the dashboard, change to the project directory
-and run:
+Then, whenever you want to open the dashboard, run:
 
 ```bash
-.venv/bin/python wind_desktop.py
+sh run-desktop-dashboard.sh
 ```
 
+For direct execution, first run `chmod +x run-desktop-dashboard.sh`, then use
+`./run-desktop-dashboard.sh`. Both launchers accept `--demo` for simulated data.
 There is no need to activate the environment or reinstall dependencies each
 time. Close the window to exit; after updating the program, close and reopen
 the dashboard to use the new version.
@@ -166,15 +167,18 @@ py -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-desktop.txt
 ```
 
-Thereafter, from the project directory, open the dashboard with:
+Thereafter, double-click `run-desktop-dashboard.bat` in File Explorer, or run
+it from the project directory:
 
 ```bat
-.venv\Scripts\python.exe wind_desktop.py
+run-desktop-dashboard.bat
 ```
+
+Use `run-desktop-dashboard.bat --demo` from a terminal to show simulated data.
 
 ### Connecting and using the dashboard
 
-The default connection is `jeff@192.168.11.145`, with project directory
+The default connection is `jeff@192.168.3.50`, with project directory
 `~/anemometer-ws2h-rpi2w-pim600`. Edit the fields if they change. The Pi must
 be running SSH, and its sensor program must have created `wind_live.json`,
 `wind_records.json`, and the `wind_logs` directory.
@@ -185,6 +189,42 @@ is kept only in memory for automatic refreshes, not saved. Unknown or changed
 SSH host keys are rejected: verify the Pi's host-key fingerprint through a
 trusted channel, then connect once using your SSH client and accept the
 verified key. The dashboard reads the standard `~/.ssh/known_hosts` file.
+
+#### Windows: set up SSH key authentication
+
+On the Windows computer, generate a key in PowerShell, accepting the default
+filename and choosing a passphrase:
+
+```powershell
+ssh-keygen -t ed25519
+```
+
+Do not overwrite an existing key; use that key instead. Copy only its public
+key to the Pi, entering the Pi account password when prompted:
+
+```powershell
+Get-Content "$env:USERPROFILE\.ssh\id_ed25519.pub" | ssh jeff@192.168.3.50 'umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys'
+```
+
+To let the dashboard use a passphrase-protected key, enable and start the
+Windows OpenSSH agent in an **administrator** PowerShell:
+
+```powershell
+Set-Service ssh-agent -StartupType Manual
+Start-Service ssh-agent
+```
+
+Then in a regular PowerShell, unlock the key and verify the connection:
+
+```powershell
+ssh-add "$env:USERPROFILE\.ssh\id_ed25519"
+ssh -o BatchMode=yes jeff@192.168.3.50
+```
+
+Type `exit` to leave the Pi. Select **SSH key / agent** in the dashboard and
+click **Refresh**. After a restart, start the agent and run `ssh-add` again if
+needed. Use your actual public and private key paths if you chose a different
+filename. Keep the private key and its passphrase private.
 
 The dashboard fetches on startup and every 15 minutes; **Refresh** fetches
 immediately. A failed refresh leaves the previous values visible but marked
