@@ -5,15 +5,19 @@ import argparse
 import calendar
 import math
 import random
+import re
+import shutil
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 
-from PyQt5.QtCore import QPointF, QRectF, QStandardPaths, QThread, QTimer, Qt, pyqtSignal
+from PyQt5.QtCore import QPointF, QRectF, QSettings, QStandardPaths, QThread, QTimer, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt5.QtWidgets import (
     QApplication,
     QButtonGroup,
     QComboBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -22,12 +26,13 @@ from PyQt5.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from wind_remote import Connection, PST, Reading, fetch_from_pi
+from wind_remote import Connection, LOG_NAME, PST, Reading, fetch_from_pi
 
 
 PERIODS = ('Hourly', 'Daily', 'Weekly', 'Monthly', 'YTD', 'Year', 'All-time')
@@ -197,16 +202,21 @@ class WindChart(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         painter.fillRect(self.rect(), QColor('#ffffff'))
 
-        left, top, right, bottom = 56, 28, 20, 38
+        font = QFont(self.font())
+        font.setPointSize(11 if sys.platform == 'win32' else 9)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        y_max = max(5, math.ceil(self.maximum * 1.15 / 5) * 5)
+        ticks = axis_ticks(self.period, self.start, self.end) if self.start and self.end else []
+        label_width = max([90] + [metrics.horizontalAdvance(label) + 12 for _, label in ticks])
+        left = max(56, metrics.horizontalAdvance(f'{y_max:.0f}') + 16)
+        top = max(28, metrics.height() + 8)
+        right = 20
+        bottom = max(38, metrics.height() + 16)
         width = self.width() - left - right
         height = self.height() - top - bottom
         if width <= 0 or height <= 0:
             return
-
-        font = QFont(self.font())
-        font.setPointSize(9)
-        painter.setFont(font)
-        y_max = max(5, math.ceil(self.maximum * 1.15 / 5) * 5)
 
         for index in range(5):
             fraction = index / 4
@@ -214,11 +224,11 @@ class WindChart(QWidget):
             painter.setPen(QPen(QColor('#e5ebf1'), 1))
             painter.drawLine(QPointF(left, y), QPointF(left + width, y))
             painter.setPen(QColor('#6c7d8f'))
-            painter.drawText(QRectF(0, y - 10, left - 10, 20),
+            painter.drawText(QRectF(0, y - metrics.height() / 2, left - 10, metrics.height()),
                              Qt.AlignRight | Qt.AlignVCenter, f'{y_max * fraction:.0f}')
 
         painter.setPen(QColor('#6c7d8f'))
-        painter.drawText(QRectF(4, 0, left - 8, 16), Qt.AlignRight, 'mph')
+        painter.drawText(QRectF(4, 0, left - 8, metrics.height()), Qt.AlignRight, 'mph')
         if self.start is None or self.end is None:
             return
         if not self.readings:
@@ -226,10 +236,10 @@ class WindChart(QWidget):
                              'No readings in this period')
 
         span = max((self.end - self.start).total_seconds(), 1)
-        for fraction, label in axis_ticks(self.period, self.start, self.end):
+        for fraction, label in ticks:
             x = left + width * fraction
-            label_x = max(0, min(x - 45, self.width() - 90))
-            painter.drawText(QRectF(label_x, top + height + 10, 90, 20),
+            label_x = max(0, min(x - label_width / 2, self.width() - label_width))
+            painter.drawText(QRectF(label_x, top + height + 10, label_width, metrics.height()),
                              Qt.AlignHCenter | Qt.AlignTop, label)
 
         path = QPainterPath()
@@ -268,14 +278,14 @@ def record_card(title, reading, colour):
     layout.setSpacing(1)
     value = QLabel(f'{reading.mph:.0f}' if reading is not None else '--')
     value.setAlignment(Qt.AlignCenter)
-    value.setStyleSheet('font-size: 30px; font-weight: 700;')
+    value.setStyleSheet(f"font-size: {40 if sys.platform == 'win32' else 30}px; font-weight: 700;")
     heading = QLabel(title)
     heading.setAlignment(Qt.AlignCenter)
-    heading.setStyleSheet('font-size: 12px; font-weight: 600;')
+    heading.setStyleSheet(f"font-size: {15 if sys.platform == 'win32' else 12}px; font-weight: 600;")
     when = QLabel(reading.timestamp.strftime('%m/%d/%Y %H:%M')
                   if reading is not None and reading.timestamp is not None else '--')
     when.setAlignment(Qt.AlignCenter)
-    when.setStyleSheet('font-size: 10px;')
+    when.setStyleSheet(f"font-size: {13 if sys.platform == 'win32' else 10}px;")
     layout.addWidget(value)
     layout.addWidget(heading)
     layout.addWidget(when)
@@ -303,6 +313,63 @@ class FetchWorker(QThread):
             self.password = None
 
 
+def copy_cached_logs(source_root, destination_root):
+    source_root = Path(source_root).resolve()
+    destination_root = Path(destination_root).resolve()
+    if not destination_root.is_dir():
+        raise ValueError(f'The selected data folder is unavailable: {destination_root}')
+    if source_root == destination_root:
+        return
+    if source_root in destination_root.parents or destination_root in source_root.parents:
+        raise ValueError('The old and new data folders must not contain one another.')
+    try:
+        directories = list(source_root.iterdir())
+    except FileNotFoundError:
+        return
+    for directory in directories:
+        if not re.fullmatch(r'[0-9a-f]{64}', directory.name) or not directory.is_dir():
+            continue
+        for source in directory.iterdir():
+            if not LOG_NAME.fullmatch(source.name) or not source.is_file():
+                continue
+            target = destination_root / directory.name / source.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                with source.open('rb') as old, target.open('rb') as new:
+                    while True:
+                        old_chunk, new_chunk = old.read(65536), new.read(65536)
+                        if old_chunk != new_chunk:
+                            raise ValueError(f'Existing data differs; no file was overwritten: {target}')
+                        if not old_chunk:
+                            break
+                continue
+            with source.open('rb') as old:
+                with target.open('xb') as new:
+                    try:
+                        shutil.copyfileobj(old, new)
+                    except OSError:
+                        new.close()
+                        target.unlink()
+                        raise
+
+
+class CacheCopyWorker(QThread):
+    copied = pyqtSignal()
+    failed = pyqtSignal(str)
+
+    def __init__(self, source, destination):
+        super().__init__()
+        self.source = source
+        self.destination = destination
+
+    def run(self):
+        try:
+            copy_cached_logs(self.source, self.destination)
+            self.copied.emit()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.failed.emit(f'{type(exc).__name__}: {exc}')
+
+
 class WindWindow(QMainWindow):
     def __init__(self, readings=None, now=None, auto_refresh=True):
         super().__init__()
@@ -317,6 +384,10 @@ class WindWindow(QMainWindow):
         self.worker = None
         self.closing = False
         self.last_success = None
+        self.settings = QSettings('WindMonitor', 'WindMonitor')
+        self.data_folder_path = self.settings.value('data_folder', '', type=str)
+        if not self.data_folder_path:
+            self.data_folder_path = QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)
         self.selected_period = 'Daily'
         self.setWindowTitle('Wind Monitor' + (' - Sample Data' if self.preview else ''))
         self.resize(1100, 980)
@@ -324,7 +395,11 @@ class WindWindow(QMainWindow):
 
         root = QWidget()
         root.setObjectName('root')
-        self.setCentralWidget(root)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(root)
+        self.setCentralWidget(scroll)
         layout = QVBoxLayout(root)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(14)
@@ -366,6 +441,15 @@ class WindWindow(QMainWindow):
         directory_row.addWidget(QLabel('Pi directory'))
         directory_row.addWidget(self.remote_directory)
         connection_layout.addLayout(directory_row)
+        data_row = QHBoxLayout()
+        data_row.addWidget(QLabel('Data folder'))
+        self.data_folder = QLineEdit(self.data_folder_path)
+        self.data_folder.setReadOnly(True)
+        data_row.addWidget(self.data_folder)
+        self.browse_button = QPushButton('Browse')
+        self.browse_button.clicked.connect(self.browse_data_folder)
+        data_row.addWidget(self.browse_button)
+        connection_layout.addLayout(data_row)
         self.status = QLabel('Not connected. Select Refresh to fetch readings.')
         self.status.setWordWrap(True)
         self.status.setObjectName('caption')
@@ -459,25 +543,26 @@ class WindWindow(QMainWindow):
             grid.addWidget(card, index // 2, index % 2)
         layout.addLayout(grid, 3)
 
-        self.setStyleSheet("""
-            QWidget#root { background: #edf2f7; color: #17283b; }
-            QLabel#title { font-size: 23px; font-weight: 800; color: #12243a; }
-            QLabel#subtitle { font-size: 10px; font-weight: 600; color: #75879a; }
-            QLabel#badge { background: #fff0cf; color: #805100; border: 1px solid #e8cf99;
-                           border-radius: 5px; padding: 7px 10px; font-size: 10px;
-                           font-weight: 700; }
-            QFrame#panel { background: white; border: 1px solid #dfe7ef; border-radius: 8px; }
-            QLabel#sectionTitle { color: #23384d; font-size: 15px; font-weight: 700; }
-            QLabel#summary { color: #607387; font-size: 11px; }
-            QLabel#caption { color: #73869a; font-size: 10px; }
-            QPushButton { background: #f1f5f9; color: #455b70; border: 1px solid #dce5ed;
-                          border-radius: 5px; padding: 6px 12px; font-weight: 600; }
-            QPushButton:hover { background: #e3edf8; }
-            QPushButton:disabled { color: #a4afba; }
-            QPushButton:checked { background: #1b5fac; color: white; border-color: #1b5fac; }
-            QFrame#currentCard { background: #111820; border-radius: 6px; }
-            QLabel#currentValue { color: white; font-size: 48px; font-weight: 700; }
-            QLabel#currentUnit { color: white; font-size: 13px; font-weight: 700; }
+        windows = sys.platform == 'win32'
+        self.setStyleSheet(f"""
+            QWidget#root {{ background: #edf2f7; color: #17283b; }}
+            QLabel#title {{ font-size: {26 if windows else 23}px; font-weight: 800; color: #12243a; }}
+            QLabel#subtitle {{ font-size: {13 if windows else 10}px; font-weight: 600; color: #75879a; }}
+            QLabel#badge {{ background: #fff0cf; color: #805100; border: 1px solid #e8cf99;
+                            border-radius: 5px; padding: 7px 10px; font-size: {13 if windows else 10}px;
+                            font-weight: 700; }}
+            QFrame#panel {{ background: white; border: 1px solid #dfe7ef; border-radius: 8px; }}
+            QLabel#sectionTitle {{ color: #23384d; font-size: {17 if windows else 15}px; font-weight: 700; }}
+            QLabel#summary {{ color: #607387; font-size: {13 if windows else 11}px; }}
+            QLabel#caption {{ color: {'#52677b' if windows else '#73869a'}; font-size: {13 if windows else 10}px; }}
+            QPushButton {{ background: #f1f5f9; color: #455b70; border: 1px solid #dce5ed;
+                           border-radius: 5px; padding: 6px 12px; font-weight: 600; }}
+            QPushButton:hover {{ background: #e3edf8; }}
+            QPushButton:disabled {{ color: #a4afba; }}
+            QPushButton:checked {{ background: #1b5fac; color: white; border-color: #1b5fac; }}
+            QFrame#currentCard {{ background: #111820; border-radius: 6px; }}
+            QLabel#currentValue {{ color: white; font-size: {64 if windows else 48}px; font-weight: 700; }}
+            QLabel#currentUnit {{ color: white; font-size: {16 if windows else 13}px; font-weight: 700; }}
         """)
         self.buttons['Daily'].setChecked(True)
         self.select_period('Daily')
@@ -581,6 +666,47 @@ class WindWindow(QMainWindow):
             self.badge.setText('STALE  |  SETTINGS CHANGED')
             self.status.setText('Connection settings changed. Refresh to load data from the selected Pi.')
 
+    def browse_data_folder(self):
+        if self.worker is not None:
+            return
+        selected = QFileDialog.getExistingDirectory(self, 'Choose data folder', self.data_folder_path)
+        if not selected:
+            return
+        if not self.data_folder_path:
+            self.data_folder_failed('Cannot determine the current data folder.')
+            return
+        if selected == self.data_folder_path:
+            return
+        self.set_fetch_controls_enabled(False)
+        self.status.setText('Copying cached history to the selected data folder...')
+        self.worker = CacheCopyWorker(self.data_folder_path, selected)
+        self.worker.copied.connect(lambda: self.data_folder_copied(selected))
+        self.worker.failed.connect(self.data_folder_failed)
+        self.worker.finished.connect(self.refresh_finished)
+        self.worker.start()
+
+    def data_folder_copied(self, selected):
+        self.settings.setValue('data_folder', selected)
+        self.settings.sync()
+        if self.settings.status() != QSettings.NoError:
+            self.settings.setValue('data_folder', self.data_folder_path)
+            self.settings.sync()
+            self.data_folder_failed('Could not save the setting.')
+            return
+        self.data_folder_path = selected
+        self.data_folder.setText(selected)
+        if self.last_success:
+            self.badge.setText('STALE  |  DATA FOLDER CHANGED')
+        self.status.setText('Data folder updated. Select Refresh to load readings from it.')
+
+    def data_folder_failed(self, error):
+        self.status.setText(f'Could not change data folder: {error} The existing folder is still in use.')
+
+    def set_fetch_controls_enabled(self, enabled):
+        self.refresh_button.setEnabled(enabled)
+        for field in (self.host, self.username, self.remote_directory, self.auth, self.browse_button):
+            field.setEnabled(enabled)
+
     def refresh(self, manual=False):
         if self.worker is not None or self.preview:
             return
@@ -597,13 +723,11 @@ class WindWindow(QMainWindow):
             self.password = password
         connection = Connection(self.host.text().strip(), self.username.text().strip(),
                                 self.remote_directory.text().strip(), authentication)
-        cache_root = QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)
+        cache_root = self.data_folder_path
         if not cache_root:
             self.refresh_failed('Cannot determine a local data directory for the cache.')
             return
-        self.refresh_button.setEnabled(False)
-        for field in (self.host, self.username, self.remote_directory, self.auth):
-            field.setEnabled(False)
+        self.set_fetch_controls_enabled(False)
         self.status.setText('Fetching readings from the Pi...')
         self.worker = FetchWorker(connection, self.password, cache_root)
         self.worker.fetched.connect(self.refresh_succeeded)
@@ -639,9 +763,7 @@ class WindWindow(QMainWindow):
 
     def refresh_finished(self):
         self.worker = None
-        self.refresh_button.setEnabled(True)
-        for field in (self.host, self.username, self.remote_directory, self.auth):
-            field.setEnabled(True)
+        self.set_fetch_controls_enabled(True)
         if self.closing:
             self.close()
 
@@ -649,7 +771,7 @@ class WindWindow(QMainWindow):
         self.timer.stop()
         if self.worker is not None:
             self.closing = True
-            self.status.setText('Waiting for the current refresh to finish before closing...')
+            self.status.setText('Waiting for the current operation to finish before closing...')
             event.ignore()
         else:
             self.password = None
@@ -660,6 +782,8 @@ def main():
     parser = argparse.ArgumentParser(description='Wind monitoring desktop dashboard')
     parser.add_argument('--demo', action='store_true', help='show simulated data without connecting')
     args = parser.parse_args()
+    if sys.platform == 'win32':
+        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
     app = QApplication(sys.argv)
     app.setApplicationName('WindMonitor')
     app.setStyle('Fusion')

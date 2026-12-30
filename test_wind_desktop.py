@@ -1,14 +1,18 @@
 import os
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt5.QtWidgets import QApplication, QLabel
+from PyQt5.QtCore import QSettings
+from PyQt5.QtWidgets import QApplication, QLabel, QScrollArea
 
 from wind_remote import FetchResult, Record
 from wind_desktop import (
@@ -19,6 +23,7 @@ from wind_desktop import (
     WindWindow,
     axis_ticks,
     average_for_display,
+    copy_cached_logs,
     demo_readings,
     period_start,
     readings_for_period,
@@ -127,6 +132,172 @@ class DesktopWindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def wait_for_worker(self, window):
+        deadline = time.monotonic() + 5
+        while window.worker is not None and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertIsNone(window.worker)
+
+    def test_selected_data_folder_copies_history_persists_and_is_used(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, destination = root / 'old', root / 'new'
+            source_log = source / ('a' * 64) / 'wind_2026-12-27.jsonl'
+            source_log.parent.mkdir(parents=True)
+            source_log.write_bytes(b'old history\n')
+            destination.mkdir()
+            settings_path = str(root / 'settings.ini')
+            now = datetime.now(PST)
+            sample = Reading(now, 3)
+            with patch('wind_desktop.QSettings',
+                       side_effect=lambda *args: QSettings(settings_path, QSettings.IniFormat)) as settings_class, \
+                    patch('wind_desktop.QStandardPaths') as paths, \
+                    patch('wind_desktop.QFileDialog.getExistingDirectory', return_value=str(destination)):
+                settings_class.NoError = QSettings.NoError
+                paths.writableLocation.return_value = str(source)
+                window = WindWindow(auto_refresh=False)
+                self.addCleanup(window.close)
+                window.browse_data_folder()
+                self.wait_for_worker(window)
+                self.assertEqual(source_log.read_bytes(), b'old history\n')
+                self.assertEqual((destination / source_log.relative_to(source)).read_bytes(), b'old history\n')
+                self.assertEqual(window.data_folder.text(), str(destination))
+                self.assertIn('Data folder updated', window.status.text())
+
+                restored = WindWindow(auto_refresh=False)
+                self.addCleanup(restored.close)
+                self.assertEqual(restored.data_folder_path, str(destination))
+                with patch('wind_desktop.fetch_from_pi',
+                           return_value=FetchResult([sample], sample, {}, destination)) as fetch:
+                    restored.refresh()
+                    self.wait_for_worker(restored)
+                    self.assertEqual(fetch.call_args.args[2], str(destination))
+
+    def test_conflicting_cached_log_does_not_change_selected_folder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, destination = root / 'old', root / 'new'
+            relative = Path('a' * 64) / 'wind_2026-12-27.jsonl'
+            for folder, contents in ((source, b'original\n'), (destination, b'different\n')):
+                (folder / relative).parent.mkdir(parents=True)
+                (folder / relative).write_bytes(contents)
+            settings = QSettings(str(root / 'settings.ini'), QSettings.IniFormat)
+            with patch('wind_desktop.QSettings', return_value=settings) as settings_class, \
+                    patch('wind_desktop.QStandardPaths') as paths, \
+                    patch('wind_desktop.QFileDialog.getExistingDirectory', return_value=str(destination)):
+                settings_class.NoError = QSettings.NoError
+                paths.writableLocation.return_value = str(source)
+                window = WindWindow(auto_refresh=False)
+                self.addCleanup(window.close)
+                window.browse_data_folder()
+                self.wait_for_worker(window)
+                self.assertIn('Existing data differs', window.status.text())
+                self.assertEqual(window.data_folder_path, str(source))
+                self.assertEqual(settings.value('data_folder', ''), '')
+                self.assertEqual((source / relative).read_bytes(), b'original\n')
+                self.assertEqual((destination / relative).read_bytes(), b'different\n')
+
+    def test_copy_can_resume_and_rejects_nested_folders(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, destination = root / 'old', root / 'new'
+            log = source / ('a' * 64) / 'wind_2026-12-27.jsonl'
+            log.parent.mkdir(parents=True)
+            log.write_bytes(b'history\n')
+            destination.mkdir()
+            copy_cached_logs(source, destination)
+            copy_cached_logs(source, destination)
+            self.assertEqual((destination / log.relative_to(source)).read_bytes(), b'history\n')
+            with self.assertRaisesRegex(ValueError, 'must not contain one another'):
+                copy_cached_logs(source, log.parent)
+
+    def test_failed_settings_save_keeps_existing_folder(self):
+        window = WindWindow(auto_refresh=False)
+        self.addCleanup(window.close)
+        old_folder = window.data_folder_path
+        window.settings = Mock()
+        window.settings.status.return_value = QSettings.AccessError
+        window.data_folder_copied('new-folder')
+        self.assertEqual(window.data_folder_path, old_folder)
+        self.assertEqual(window.data_folder.text(), old_folder)
+        self.assertIn('Could not save the setting', window.status.text())
+        self.assertEqual(window.settings.setValue.call_args.args, ('data_folder', old_folder))
+
+    def test_copy_disables_refresh_until_finished(self):
+        started = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def copy_history(source, destination):
+            started.set()
+            release.wait(5)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, destination = root / 'old', root / 'new'
+            source.mkdir()
+            destination.mkdir()
+            settings = QSettings(str(root / 'settings.ini'), QSettings.IniFormat)
+            with patch('wind_desktop.QSettings', return_value=settings) as settings_class, \
+                    patch('wind_desktop.QStandardPaths') as paths, \
+                    patch('wind_desktop.QFileDialog.getExistingDirectory', return_value=str(destination)), \
+                    patch('wind_desktop.copy_cached_logs', side_effect=copy_history):
+                settings_class.NoError = QSettings.NoError
+                paths.writableLocation.return_value = str(source)
+                window = WindWindow(auto_refresh=False)
+                self.addCleanup(window.close)
+                window.browse_data_folder()
+                self.assertTrue(started.wait(2))
+                self.assertFalse(window.refresh_button.isEnabled())
+                self.assertFalse(window.browse_button.isEnabled())
+                window.refresh()
+                release.set()
+                self.wait_for_worker(window)
+                self.assertTrue(window.refresh_button.isEnabled())
+                self.assertTrue(window.browse_button.isEnabled())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows-specific scaling')
+    def test_small_window_scrolls_without_clipping_dashboard(self):
+        now = datetime(2026, 12, 27, 22, 21, tzinfo=PST)
+        window = WindWindow(demo_readings(now), now)
+        self.addCleanup(window.close)
+        window.resize(740, 760)
+        window.show()
+        for _ in range(3):
+            self.app.processEvents()
+
+        scroll = window.centralWidget()
+        self.assertIsInstance(scroll, QScrollArea)
+        self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+        self.assertGreaterEqual(window.status.font().pixelSize(), 13)
+        self.assertGreaterEqual(window.chart.height(), window.chart.minimumHeight())
+        self.assertLess(window.chart.geometry().bottom(), window.graph_note.geometry().top())
+        for card in window.cards.values():
+            self.assertGreaterEqual(card.value_label.height(), card.value_label.fontMetrics().height())
+            self.assertGreaterEqual(card.when_label.height(), card.when_label.fontMetrics().height())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows-specific scaling')
+    def test_main_enables_high_dpi_scaling_before_creating_application(self):
+        code = """
+import sys
+from PyQt5.QtCore import QTimer, Qt
+from PyQt5.QtWidgets import QApplication
+import wind_desktop
+
+class ProbeWindow:
+    def __init__(self):
+        assert QApplication.testAttribute(Qt.AA_EnableHighDpiScaling)
+
+    def show(self):
+        QTimer.singleShot(0, QApplication.instance().quit)
+
+wind_desktop.WindWindow = ProbeWindow
+sys.argv = ['wind_desktop.py']
+sys.exit(wind_desktop.main())
+"""
+        subprocess.run([sys.executable, '-c', code], check=True, timeout=15)
 
     def test_buttons_select_period_and_render(self):
         now = datetime(2026, 12, 27, 22, 21, tzinfo=PST)

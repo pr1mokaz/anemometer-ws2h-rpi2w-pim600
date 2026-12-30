@@ -175,6 +175,8 @@ run-desktop-dashboard.bat
 ```
 
 Use `run-desktop-dashboard.bat --demo` from a terminal to show simulated data.
+On Windows, the dashboard follows display scaling. The dashboard uses
+scrollbars when the window is too small to show all of its contents.
 
 ### Connecting and using the dashboard
 
@@ -234,7 +236,23 @@ succeeded. If the Pi's clock is wrong, correct it before relying on the graph.
 
 JSONL logs are incrementally cached under Qt's application data directory
 (`~/.local/share/WindMonitor` by default on Linux, and
-`%LOCALAPPDATA%\WindMonitor` on Windows). Cached logs remain when their
+`%LOCALAPPDATA%\WindMonitor` on Windows). To use another location, select
+**Browse** beside **Data folder** and choose an existing folder. The dashboard
+copies its existing cached logs into that folder without deleting the originals,
+then saves the choice in this user's local settings. Select **Refresh** to
+load readings from the new location. The files are stored in an
+identity-specific subfolder of the chosen directory.
+
+Copying runs in the background; refreshes are paused until it finishes. If an
+existing destination log differs, it is not overwritten, and the dashboard
+continues using the old folder. Some identical or already copied files may
+remain in the selected folder; resolve the conflict before retrying.
+
+A cloud-sync client can sync the chosen folder independently of the dashboard.
+Use a separate folder for each computer, and do not run multiple dashboard
+instances against the same folder simultaneously, to avoid conflicting writes.
+
+Cached logs remain when their
 counterparts are deleted on the Pi. The cache is associated with the Pi's
 verified SSH key, username, and project directory, so an address change does
 not normally create a separate history. If a remote log changes or shrinks,
