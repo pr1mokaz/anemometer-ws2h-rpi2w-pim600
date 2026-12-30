@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 import paramiko
 
-from wind_remote import Connection, PST, Reading, fetch_from_pi, parse_records, sync_logs
+from wind_remote import (Connection, PST, Reading, fetch_from_pi, load_local_logs, parse_records,
+                         sync_logs)
 
 
 class LocalSFTP:
@@ -29,6 +30,22 @@ class LocalSFTP:
 
 def log_line(timestamp, mph):
     return json.dumps({'timestamp': timestamp, 'wind_speed_mph': mph}).encode() + b'\n'
+
+
+class LocalLogTests(unittest.TestCase):
+    def test_merges_folders_and_skips_partial_line(self):
+        line = b'{"timestamp": "2026-12-27T10:00:00-08:00", "wind_speed_mph": 2}\n'
+        other = b'{"timestamp": "2026-12-26T10:00:00-08:00", "wind_speed_mph": 5}\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, data in (('a' * 64, line + b'{"timest'), ('b' * 64, line + other),
+                               ('unrelated', b'not a log\n')):
+                (root / name).mkdir()
+                (root / name / 'wind_2026-12-27.jsonl').write_bytes(data)
+            self.assertEqual([reading.mph for reading in load_local_logs(root)], [5, 2])
+            self.assertEqual([reading.mph for reading in load_local_logs(root / ('a' * 64))], [2])
+            with self.assertRaises(ValueError):
+                load_local_logs(root / 'missing')
 
 
 class RemoteCacheTests(unittest.TestCase):

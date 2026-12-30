@@ -5,17 +5,15 @@ import argparse
 import calendar
 import math
 import random
-import re
-import shutil
 import sys
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from PyQt5.QtCore import QPointF, QRectF, QSettings, QStandardPaths, QThread, QTimer, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt5.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -32,7 +30,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from wind_remote import Connection, LOG_NAME, PST, Reading, fetch_from_pi
+from wind_remote import Connection, PST, Reading, fetch_from_pi, load_local_logs
 
 
 PERIODS = ('Hourly', 'Daily', 'Weekly', 'Monthly', 'YTD', 'Year', 'All-time')
@@ -313,59 +311,17 @@ class FetchWorker(QThread):
             self.password = None
 
 
-def copy_cached_logs(source_root, destination_root):
-    source_root = Path(source_root).resolve()
-    destination_root = Path(destination_root).resolve()
-    if not destination_root.is_dir():
-        raise ValueError(f'The selected data folder is unavailable: {destination_root}')
-    if source_root == destination_root:
-        return
-    if source_root in destination_root.parents or destination_root in source_root.parents:
-        raise ValueError('The old and new data folders must not contain one another.')
-    try:
-        directories = list(source_root.iterdir())
-    except FileNotFoundError:
-        return
-    for directory in directories:
-        if not re.fullmatch(r'[0-9a-f]{64}', directory.name) or not directory.is_dir():
-            continue
-        for source in directory.iterdir():
-            if not LOG_NAME.fullmatch(source.name) or not source.is_file():
-                continue
-            target = destination_root / directory.name / source.name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.exists():
-                with source.open('rb') as old, target.open('rb') as new:
-                    while True:
-                        old_chunk, new_chunk = old.read(65536), new.read(65536)
-                        if old_chunk != new_chunk:
-                            raise ValueError(f'Existing data differs; no file was overwritten: {target}')
-                        if not old_chunk:
-                            break
-                continue
-            with source.open('rb') as old:
-                with target.open('xb') as new:
-                    try:
-                        shutil.copyfileobj(old, new)
-                    except OSError:
-                        new.close()
-                        target.unlink()
-                        raise
-
-
-class CacheCopyWorker(QThread):
-    copied = pyqtSignal()
+class LoadWorker(QThread):
+    loaded = pyqtSignal(object)
     failed = pyqtSignal(str)
 
-    def __init__(self, source, destination):
+    def __init__(self, folder):
         super().__init__()
-        self.source = source
-        self.destination = destination
+        self.folder = folder
 
     def run(self):
         try:
-            copy_cached_logs(self.source, self.destination)
-            self.copied.emit()
+            self.loaded.emit(load_local_logs(self.folder))
         except (OSError, RuntimeError, ValueError) as exc:
             self.failed.emit(f'{type(exc).__name__}: {exc}')
 
@@ -388,6 +344,9 @@ class WindWindow(QMainWindow):
         self.data_folder_path = self.settings.value('data_folder', '', type=str)
         if not self.data_folder_path:
             self.data_folder_path = QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)
+        self.view_only = not self.preview and self.settings.value('view_only', False, type=bool)
+        # True while the readings shown came from the data folder rather than the Pi.
+        self.local_data = False
         self.selected_period = 'Daily'
         self.setWindowTitle('Wind Monitor' + (' - Sample Data' if self.preview else ''))
         self.resize(1100, 980)
@@ -449,6 +408,11 @@ class WindWindow(QMainWindow):
         self.browse_button = QPushButton('Browse')
         self.browse_button.clicked.connect(self.browse_data_folder)
         data_row.addWidget(self.browse_button)
+        self.view_only_box = QCheckBox('View only')
+        self.view_only_box.setToolTip('Show saved data without connecting to the Pi or writing to the folder')
+        self.view_only_box.setChecked(self.view_only)
+        self.view_only_box.toggled.connect(self.set_view_only)
+        data_row.addWidget(self.view_only_box)
         connection_layout.addLayout(data_row)
         self.status = QLabel('Not connected. Select Refresh to fetch readings.')
         self.status.setWordWrap(True)
@@ -566,6 +530,9 @@ class WindWindow(QMainWindow):
         """)
         self.buttons['Daily'].setChecked(True)
         self.select_period('Daily')
+        self.set_fetch_controls_enabled(True)
+        if self.view_only:
+            self.badge.setText('VIEW ONLY')
         self.timer = QTimer(self)
         self.timer.setInterval(15 * 60 * 1000)
         self.timer.timeout.connect(self.refresh)
@@ -624,10 +591,12 @@ class WindWindow(QMainWindow):
     def update_records(self):
         self.records = {}
         first = self.readings[0].timestamp if self.readings else self.now
+        # Saved and simulated data have no Pi records file, so records come from the readings.
+        derived = self.preview or self.local_data
         for period in ('Daily', 'Weekly', 'Monthly'):
             selected_start = period_start(period, self.selected_date, first)
             current_start = period_start(period, self.now, first)
-            if not self.preview and selected_start == current_start:
+            if not derived and selected_start == current_start:
                 record = self.remote_records.get(period)
                 if record and record.period_start == selected_start.strftime('%Y-%m-%d'):
                     self.records[period] = record
@@ -635,7 +604,7 @@ class WindWindow(QMainWindow):
                 values = readings_for_period(self.readings, period, self.now, self.selected_date)
                 if values:
                     self.records[period] = max(values, key=lambda reading: reading.mph)
-        if self.preview:
+        if derived:
             if self.readings:
                 self.records['All-time'] = max(self.readings, key=lambda reading: reading.mph)
         elif 'All-time' in self.remote_records:
@@ -667,48 +636,78 @@ class WindWindow(QMainWindow):
             self.status.setText('Connection settings changed. Refresh to load data from the selected Pi.')
 
     def browse_data_folder(self):
-        if self.worker is not None:
+        if self.worker is not None or self.preview:
             return
         selected = QFileDialog.getExistingDirectory(self, 'Choose data folder', self.data_folder_path)
-        if not selected:
-            return
-        if not self.data_folder_path:
-            self.data_folder_failed('Cannot determine the current data folder.')
-            return
-        if selected == self.data_folder_path:
-            return
+        if selected:
+            self.load_data_folder(selected)
+
+    def load_data_folder(self, folder):
+        changing = folder != self.data_folder_path
         self.set_fetch_controls_enabled(False)
-        self.status.setText('Copying cached history to the selected data folder...')
-        self.worker = CacheCopyWorker(self.data_folder_path, selected)
-        self.worker.copied.connect(lambda: self.data_folder_copied(selected))
-        self.worker.failed.connect(self.data_folder_failed)
+        self.status.setText('Reading saved data...')
+        self.worker = LoadWorker(folder)
+        self.worker.loaded.connect(lambda readings: self.data_folder_loaded(folder, readings, changing))
+        self.worker.failed.connect(lambda error: self.data_folder_failed(error, changing))
         self.worker.finished.connect(self.refresh_finished)
         self.worker.start()
 
-    def data_folder_copied(self, selected):
-        self.settings.setValue('data_folder', selected)
-        self.settings.sync()
-        if self.settings.status() != QSettings.NoError:
-            self.settings.setValue('data_folder', self.data_folder_path)
+    def data_folder_loaded(self, folder, readings, changing):
+        if changing:
+            self.settings.setValue('data_folder', folder)
             self.settings.sync()
-            self.data_folder_failed('Could not save the setting.')
-            return
-        self.data_folder_path = selected
-        self.data_folder.setText(selected)
-        if self.last_success:
-            self.badge.setText('STALE  |  DATA FOLDER CHANGED')
-        self.status.setText('Data folder updated. Select Refresh to load readings from it.')
+            if self.settings.status() != QSettings.NoError:
+                self.settings.setValue('data_folder', self.data_folder_path)
+                self.settings.sync()
+                self.data_folder_failed('Could not save the setting.', changing)
+                return
+            self.data_folder_path = folder
+            self.data_folder.setText(folder)
+        now = datetime.now(PST)
+        # Keep a historical selection across reloads; otherwise show the newest data.
+        if (changing or not self.local_data or self.current is None
+                or self.selected_date >= self.current.timestamp):
+            self.selected_date = min(readings[-1].timestamp, now) if readings else now
+        self.now = now
+        self.readings = readings
+        self.current = readings[-1] if readings else None
+        self.remote_records = {}
+        self.local_data = True
+        self.last_success = None
+        self.badge.setText('VIEW ONLY' if self.view_only else 'SAVED DATA  |  NOT CONNECTED')
+        hint = '' if self.view_only else '  |  Select Refresh to fetch from the Pi'
+        self.status.setText(f'Showing {len(readings):,} saved readings from the data folder{hint}'
+                            if readings else f'No wind logs found in the data folder{hint}')
+        self.select_period(self.selected_period)
 
-    def data_folder_failed(self, error):
-        self.status.setText(f'Could not change data folder: {error} The existing folder is still in use.')
+    def data_folder_failed(self, error, changing):
+        kept = ' The previous folder is still in use.' if changing else ''
+        self.status.setText(f'Could not read data folder: {error}.{kept}')
+
+    def set_view_only(self, enabled):
+        self.view_only = enabled
+        self.password = None
+        self.settings.setValue('view_only', enabled)
+        self.set_fetch_controls_enabled(True)
+        if enabled:
+            self.badge.setText('VIEW ONLY')
+            self.refresh()
+        else:
+            self.badge.setText('NOT CONNECTED')
+            self.status.setText('Select Refresh to connect. Fetched logs are saved in the data folder.')
 
     def set_fetch_controls_enabled(self, enabled):
         self.refresh_button.setEnabled(enabled)
-        for field in (self.host, self.username, self.remote_directory, self.auth, self.browse_button):
-            field.setEnabled(enabled)
+        self.browse_button.setEnabled(enabled and not self.preview)
+        self.view_only_box.setEnabled(enabled and not self.preview)
+        for field in (self.host, self.username, self.remote_directory, self.auth):
+            field.setEnabled(enabled and not self.view_only)
 
     def refresh(self, manual=False):
         if self.worker is not None or self.preview:
+            return
+        if self.view_only:
+            self.load_data_folder(self.data_folder_path)
             return
         authentication = self.auth.currentData()
         if authentication == 'password' and not self.password:
@@ -737,9 +736,10 @@ class WindWindow(QMainWindow):
 
     def refresh_succeeded(self, result):
         now = datetime.now(PST)
-        if (self.selected_date.replace(minute=0, second=0, microsecond=0)
+        if (self.local_data or self.selected_date.replace(minute=0, second=0, microsecond=0)
                 == self.now.replace(minute=0, second=0, microsecond=0)):
             self.selected_date = now
+        self.local_data = False
         self.now = now
         self.readings = result.readings
         self.current = result.current

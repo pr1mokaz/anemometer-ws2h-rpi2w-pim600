@@ -17,6 +17,7 @@ import paramiko
 
 PST = timezone(timedelta(hours=-8), 'PST')
 LOG_NAME = re.compile(r'^wind_\d{4}-\d{2}-\d{2}\.jsonl$')
+CACHE_NAME = re.compile(r'^[0-9a-f]{64}$')
 RECORD_KEYS = {
     'Daily': 'max_1d',
     'Weekly': 'max_1w',
@@ -152,14 +153,41 @@ def sync_logs(sftp, remote_directory, cache_directory):
 
     readings = []
     for local_path in sorted(cache_directory.glob('wind_*.jsonl')):
-        with local_path.open('rb') as cached:
-            for line_number, line in enumerate(cached, 1):
-                try:
-                    readings.append(parse_log_line(line))
-                except (KeyError, TypeError, UnicodeError, ValueError) as exc:
-                    raise ValueError(f'Invalid cached log {local_path.name}, line {line_number}') from exc
+        readings.extend(read_log(local_path))
     readings.sort(key=lambda reading: reading.timestamp)
     return readings
+
+
+def read_log(path, skip_partial=False):
+    readings = []
+    with path.open('rb') as log:
+        for line_number, line in enumerate(log, 1):
+            if skip_partial and not line.endswith(b'\n'):
+                break
+            try:
+                readings.append(parse_log_line(line))
+            except (KeyError, TypeError, UnicodeError, ValueError) as exc:
+                raise ValueError(f'Invalid cached log {path.name}, line {line_number}') from exc
+    return readings
+
+
+def load_local_logs(folder):
+    """Read saved logs without connecting to the Pi or writing to the folder.
+
+    Logs may be in the folder itself or in its per-connection cache subfolders.
+    """
+    folder = Path(folder)
+    if not folder.is_dir():
+        raise ValueError(f'The data folder is unavailable: {folder}')
+    directories = [folder] + [path for path in folder.iterdir()
+                              if CACHE_NAME.fullmatch(path.name) and path.is_dir()]
+    readings = set()
+    for directory in directories:
+        for path in directory.iterdir():
+            if LOG_NAME.fullmatch(path.name) and path.is_file():
+                # A log still being copied or synced can end mid-line.
+                readings.update(read_log(path, skip_partial=True))
+    return sorted(readings, key=lambda reading: (reading.timestamp, reading.mph))
 
 
 def parse_records(payload, readings):

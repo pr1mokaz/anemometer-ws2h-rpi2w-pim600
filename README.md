@@ -236,21 +236,33 @@ succeeded. If the Pi's clock is wrong, correct it before relying on the graph.
 
 JSONL logs are incrementally cached under Qt's application data directory
 (`~/.local/share/WindMonitor` by default on Linux, and
-`%LOCALAPPDATA%\WindMonitor` on Windows). To use another location, select
-**Browse** beside **Data folder** and choose an existing folder. The dashboard
-copies its existing cached logs into that folder without deleting the originals,
-then saves the choice in this user's local settings. Select **Refresh** to
-load readings from the new location. The files are stored in an
-identity-specific subfolder of the chosen directory.
+`%LOCALAPPDATA%\WindMonitor` on Windows). The files are stored in an
+identity-specific subfolder of that directory.
 
-Copying runs in the background; refreshes are paused until it finishes. If an
-existing destination log differs, it is not overwritten, and the dashboard
-continues using the old folder. Some identical or already copied files may
-remain in the selected folder; resolve the conflict before retrying.
+To use another location, select **Browse** beside **Data folder** and choose an
+existing folder. The dashboard reads the logs in that folder and displays them,
+then saves the choice in this user's local settings. It does not move or copy
+logs: history stays in the old folder, and the next fetch downloads only what
+the Pi still has into the new one.
+
+#### Viewing saved data without the Pi
+
+Check **View only** to use the dashboard as a viewer. It never connects to the
+Pi and never writes to the data folder, and the choice is remembered. **Browse**
+switches to another folder's data. **Refresh** and the 15-minute timer reread
+the current folder, picking up newly synced files. Select either the chosen data
+folder or one of its identity-specific subfolders. Logs from all identity
+subfolders of a data folder are shown together.
+
+The viewer shows the newest saved sample rather than a live value, and
+calculates all record cards from the saved logs, so records reset on the Pi are
+not reflected.
 
 A cloud-sync client can sync the chosen folder independently of the dashboard.
-Use a separate folder for each computer, and do not run multiple dashboard
-instances against the same folder simultaneously, to avoid conflicting writes.
+Use **View only** on computers that just read a synced folder. Do not have more
+than one computer fetching into the same folder, to avoid conflicting writes.
+Unchecking **View only** and selecting **Refresh** writes into the selected
+folder.
 
 Cached logs remain when their
 counterparts are deleted on the Pi. The cache is associated with the Pi's
