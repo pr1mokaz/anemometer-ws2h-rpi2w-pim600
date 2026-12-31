@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Display the Pi's network information on the Inky screen."""
+
 import argparse
 import socket
 import subprocess

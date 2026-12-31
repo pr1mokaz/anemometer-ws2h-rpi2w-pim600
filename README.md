@@ -306,13 +306,18 @@ command with `--demo`. For example, on Linux:
 .venv/bin/python wind_desktop.py --demo
 ```
 
-## Network display utility
+## Optional network information display
 
-The separate `impression_netid.py` utility displays the Pi's hostname, IP
-address, and MAC address. For example:
+The standalone `display_network_info.py` utility displays the Pi's hostname,
+IP address, and MAC address on the Inky screen. It can be useful for checking
+the screen or finding network information, but is not needed by the wind
+sensor or either dashboard. Run it on the Pi:
 
 ```bash
-python3 impression_netid.py --message "192.168.1.50" --colour blue
+python3 display_network_info.py
 ```
 
-Avoid running it while a wind dashboard update is using the display.
+The optional `--message` argument replaces the IP address with custom text.
+The utility was previously named `impression_netid.py`; update any scripts
+that invoke the old name. Avoid running it while a wind dashboard update is
+using the display.
